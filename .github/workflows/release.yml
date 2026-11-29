@@ -6,7 +6,8 @@ on:
       - "v*"
   workflow_dispatch:
   schedule:
-    - cron: "0 7 * * 0"
+    # Daily at 06:00 UTC (00:00 CST / 01:00 CDT), before 02:00 node maintenance.
+    - cron: "0 6 * * *"
 
 jobs:
   publish:
