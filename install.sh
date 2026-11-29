@@ -38,7 +38,10 @@ ok()   { echo "  ✓ $*"; }
 warn() { echo "  ! $*"; }
 die()  { echo "  ✗ $*" >&2; exit 1; }
 
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")" 2>/dev/null && pwd || pwd)"
+SCRIPT_DIR="$PWD"
+if _resolved="$(readlink -f "$0" 2>/dev/null || echo "$0")" && _dir="$(cd "$(dirname "$_resolved")" 2>/dev/null && pwd)"; then
+    SCRIPT_DIR="$_dir"
+fi
 if [[ -z "$DEST" ]]; then
     if [[ -f "$SCRIPT_DIR/docker-compose.yml" && -f "$SCRIPT_DIR/env.example" ]]; then
         DEST="$SCRIPT_DIR"
@@ -55,7 +58,9 @@ echo "==> Checking host prerequisites ($(hostname -s), user $(id -un))"
 command -v docker >/dev/null || die "docker is not installed"
 docker info >/dev/null 2>&1 || die "cannot reach the Docker daemon (check docker service and group membership)"
 docker compose version >/dev/null 2>&1 || die "docker compose plugin is missing"
-[[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 )) || die "invalid --port: $PORT"
+if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
+    die "invalid --port: $PORT"
+fi
 ok "docker & compose ready"
 
 fetch_file() {
