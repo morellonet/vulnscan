@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Compile and run unit tests
+        run: |
+          python3 -m py_compile vulnscan.py
+          python3 -m unittest discover -s tests -v
+
+      - name: Lint shell scripts
+        run: |
+          shellcheck install.sh image-builder scan-coverage
+
+      - name: Build community fallback image and smoke-test
+        run: |
+          docker build \
+            --build-arg PYTHON_RUNTIME=python:3.13-alpine \
+            --build-arg PYTHON_BUILD=python:3.13-alpine \
+            --build-arg GRYPE_IMAGE=anchore/grype:latest --build-arg GRYPE_BIN=/grype \
+            --build-arg SYFT_IMAGE=anchore/syft:latest --build-arg SYFT_BIN=/syft \
+            -t vulnscan:ci .
+          docker run --rm --entrypoint python3 vulnscan:ci /app/vulnscan.py --help >/dev/null
+          docker run --rm --entrypoint python3 vulnscan:ci /app/vulnscan.py check-config
+          cid=$(docker run -d --rm vulnscan:ci serve --port 8080 --dir /data/site)
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          sleep 1
+          docker exec "$cid" python3 -c "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2).read().strip()==b'ok' else 1)"
+          docker compose -f docker-compose.yml config -q

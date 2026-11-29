@@ -1,0 +1,45 @@
+# vulnscan settings. Copy to config/vulnscan.ini.
+# Changes apply on the next run; no container restart needed.
+# Secrets do NOT go here; see smtp.ini.example.
+
+[schedule]
+# auto = skips the scheduled run if a report was written within fallback_hours
+#        (for example, when automaint triggers the scan after nightly updates).
+# daily = always run at `time`.
+mode = auto
+fallback_hours = 12
+# Daily run time (24h, in the container's TZ).
+time = 06:00
+
+[log]
+level = info
+
+[scan]
+# Every subdirectory with a docker-compose.yml under these roots is scanned.
+# /stacks is the mounted STACKS_DIR.
+compose_roots = /stacks
+# Images scanned concurrently. Keep at 1 on shared storage.
+workers = 1
+# low = nice 19 + lowest best-effort I/O priority; idle = BFQ idle; normal = off
+priority = low
+# Cached SBOMs are reused while the image digest is unchanged, up to this age.
+sbom_max_age_days = 7
+node_max_age_hours = 36
+# Optional registry namespace for matching local builds to published repos.
+image_namespace =
+
+[report]
+# Public URL of the report page, used for the link in summary emails.
+url =
+snapshot_days = 60
+# Command displayed in pending-action hints.
+update_command = docker compose pull && docker compose up -d
+
+[email]
+enabled = no
+to =
+from =
+smtp_host = smtp.gmail.com
+smtp_port = 587
+credentials_file = /config/smtp.ini
+top_images = 8

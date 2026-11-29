@@ -1,0 +1,18 @@
+# Optional I/O throttling overlay for hosts sharing slow storage.
+# Enable by setting COMPOSE_FILE=docker-compose.yml:docker-compose.blkio.yml
+# and VULNSCAN_DISK=/dev/<whole-disk> in .env.
+services:
+  vulnscan:
+    blkio_config:
+      device_read_bps:
+        - path: ${VULNSCAN_DISK:-/dev/vda}
+          rate: ${VULNSCAN_READ_BPS:-30mb}
+      device_write_bps:
+        - path: ${VULNSCAN_DISK:-/dev/vda}
+          rate: ${VULNSCAN_WRITE_BPS:-20mb}
+      device_read_iops:
+        - path: ${VULNSCAN_DISK:-/dev/vda}
+          rate: ${VULNSCAN_READ_IOPS:-300}
+      device_write_iops:
+        - path: ${VULNSCAN_DISK:-/dev/vda}
+          rate: ${VULNSCAN_WRITE_IOPS:-200}

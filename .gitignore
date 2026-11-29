@@ -1,0 +1,10 @@
+.env
+docker-compose.override.yml
+config/vulnscan.ini
+config/smtp.ini
+config/docker-config.json
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage

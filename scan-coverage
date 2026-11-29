@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# scan-coverage: check that grype/vulnscan can see everything executable in an
+# image. Catalogues the image with vulnscan's own syft (default catalogers and
+# scope, as vulnscan uses), exports its filesystem, and reports:
+#   - packages by type and cataloger (apk db, Go build info, ...)
+#   - each Go binary's main module and stdlib version. UNKNOWN means advisories
+#     against that main module can't match, unless an apk package owns the
+#     binary (its package identity then carries the vulnerability data)
+#   - every ELF executable or library not attributed to any package: these are
+#     invisible to grype, so their vulnerabilities can't be reported
+# Exit 1 if any ELF file is unattributed, or a Go main module has no version
+# and isn't apk-owned or listed in ALLOW_UNKNOWN_MAIN (space-separated).
+#
+# Usage:
+#   ./scan-coverage <image> [<image>...]
+#   ALLOW_UNKNOWN_MAIN="my-wrapper" ./scan-coverage my-wrapper:latest
+#     (my-wrapper is a thin Go wrapper main module; its dependencies are
+#     versioned modules in the same binary, so advisories still match)
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+if [[ -z "${TOOL_IMAGE:-}" ]]; then
+    if docker image inspect vulnscan:latest >/dev/null 2>&1; then
+        TOOL_IMAGE="vulnscan:latest"
+    else
+        TOOL_IMAGE="morello/vulnscan:latest"
+    fi
+fi
+
+[[ $# -ge 1 && "$1" != -h && "$1" != --help ]] || {
+    awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$SCRIPT_DIR/${0##*/}"; exit 0; }
+
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+rc=0
+for image in "$@"; do
+    echo "== ${image}"
+    docker run --rm --entrypoint syft --user "$(id -u):$(id -g)" \
+        --group-add "$(stat -c %g /var/run/docker.sock)" \
+        -v /var/run/docker.sock:/var/run/docker.sock:ro -v "$work":/out \
+        "$TOOL_IMAGE" "docker:${image}" -q -o syft-json=/out/sbom.json
+    rm -rf "$work/fs"; mkdir -p "$work/fs"
+    cid="$(docker create "$image" true 2>/dev/null)"
+    docker export "$cid" | tar -C "$work/fs" -xf - 2>/dev/null || true
+    docker rm "$cid" >/dev/null
+    python3 -I - "$work/sbom.json" "$work/fs" "${ALLOW_UNKNOWN_MAIN:-}" <<'PYEOF' || rc=1
+import collections, json, os, sys
+sbom, root, allow = sys.argv[1], sys.argv[2], set(sys.argv[3].split())
+d = json.load(open(sbom))
+files = {f["id"]: f["location"]["path"] for f in d.get("files", [])}
+owned = {l["path"] for a in d["artifacts"] for l in a.get("locations", [])}
+rels = [r for r in d.get("artifactRelationships", []) if r["child"] in files]
+owned |= {files[r["child"]] for r in rels if r["type"] in ("contains", "evident-by")}
+apk_ids = {a["id"] for a in d["artifacts"] if a["type"] == "apk"}
+apk_owned = {files[r["child"]] for r in rels if r["type"] == "contains" and r["parent"] in apk_ids}
+types = collections.Counter((a["type"], a["foundBy"]) for a in d["artifacts"])
+distro = d.get("distro", {})
+print(f"  distro: {distro.get('prettyName') or distro.get('id') or 'none detected'}")
+print("  packages: " + (", ".join(f"{t} via {c}: {n}" for (t, c), n in sorted(types.items())) or "none"))
+bad = False
+for a in d["artifacts"]:
+    m = a.get("metadata") or {}
+    if a["type"] == "go-module" and m.get("mainModule") == a["name"]:
+        path = a["locations"][0]["path"]
+        versioned = a["version"] not in ("UNKNOWN", "(devel)", "")
+        note = "" if versioned else ("  (apk-owned: covered by the package)" if path in apk_owned
+                                     else "  (allowed)" if a["name"] in allow else "  <-- no version, not apk-owned")
+        bad |= note.startswith("  <--")
+        print(f"  go main module: {a['name']} {a['version']} at {path}{note}")
+    elif a["name"] == "stdlib":
+        print(f"  go stdlib: {a['version']} at {a['locations'][0]['path']}")
+unowned = []
+for dp, _, fn in os.walk(root):
+    for f in fn:
+        p = os.path.join(dp, f)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, "rb") as h:
+                if h.read(4) != b"\x7fELF":
+                    continue
+        except OSError:
+            continue
+        rel = "/" + os.path.relpath(p, root)
+        if rel not in owned:
+            unowned.append(rel)
+print(f"  ELF files not attributed to any package: {len(unowned)}")
+for u in sorted(unowned)[:20]:
+    print(f"    {u}")
+sys.exit(1 if (unowned or bad) else 0)
+PYEOF
+done
+exit "$rc"

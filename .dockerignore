@@ -1,0 +1,14 @@
+.git
+.github
+tests
+.env
+docker-compose*.yml
+config
+data
+__pycache__
+*.pyc
+.pytest_cache
+.coverage
+README.md
+LICENSE
+install.sh

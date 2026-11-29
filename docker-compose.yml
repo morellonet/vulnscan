@@ -1,0 +1,104 @@
+name: vulnscan
+# Keep this file mode 644 and .env mode 600: socket-proxy mounts docker.sock.
+services:
+  socket-proxy:
+    image: wollomatic/socket-proxy:1
+    container_name: vulnscan-socket-proxy
+    restart: unless-stopped
+    user: '65534:65534'
+    group_add:
+      - '${DOCKER_GID:-999}'
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: 0.5
+    mem_limit: 64m
+    memswap_limit: 64m
+    pids_limit: 32
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=vulnscan
+      - -allowGET=^(/v1\.\d+)?/(_ping|version|info|containers/json|containers/[^/]+/json|images/json|images/get|images/.+/json|images/.+/get)$
+      - -allowHEAD=^(/v1\.\d+)?/_ping$
+      - -shutdowngracetime=5
+    networks:
+      - socket
+
+  vulnscan:
+    image: ${VULNSCAN_IMAGE:-morello/vulnscan:latest}
+    container_name: vulnscan
+    restart: unless-stopped
+    depends_on:
+      - socket-proxy
+    user: '65532:${PGID:-1000}'
+    environment:
+      - TZ=${TZ:-UTC}
+      - DOCKER_HOST=tcp://socket-proxy:2375
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/hostname:/etc/host-hostname:ro
+      # Every stack next to this one, whose compose files are scanned.
+      - ${STACKS_DIR:-..}:/stacks:ro
+      # Optional registry logins for private registries or higher pull limits.
+      - ${DOCKER_CONFIG_FILE:-./config/docker-config.json}:/docker/config.json:ro
+      - ./config:/config:ro
+      - ./data:/data
+      - grype-db:/grype-db
+      - grype-work:/work
+      - sbom-cache:/cache
+    # Resource caps so a scan can't starve the host. Values are in .env.
+    cpus: ${VULNSCAN_CPUS:-2}
+    mem_limit: ${VULNSCAN_MEM:-6g}
+    memswap_limit: ${VULNSCAN_MEM:-6g}
+    pids_limit: 256
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - egress
+      - socket
+
+  vulnscan-web:
+    image: ${VULNSCAN_IMAGE:-morello/vulnscan:latest}
+    container_name: vulnscan-web
+    restart: unless-stopped
+    command: ["serve", "--port", "8080", "--dir", "/data/site"]
+    user: '65532:65532'
+    cpus: 0.5
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 64
+    read_only: true
+    ports:
+      - '${VULNSCAN_PORT:-8080}:8080'
+    volumes:
+      - ./data/site:/data/site:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - web
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  grype-db:
+  grype-work:
+  sbom-cache:
+
+networks:
+  socket:
+    internal: true
+  egress:
+  web:
