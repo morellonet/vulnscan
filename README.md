@@ -1,12 +1,68 @@
 # vulnscan
 
-Daily container vulnerability scanner and HTML report generator powered by [Syft](https://github.com/anchore/syft) and [Grype](https://github.com/anchore/grype).
+**Lightweight, single-node container vulnerability scanner and reporting stack for Docker Compose hosts.**
 
-- Scans every running container's image (directly from the local Docker daemon by image ID) plus any locally built images in your stacks directory.
-- Checks registries (via lightweight `HEAD` requests) for newer image digests (`update available`) and detects locally rebuilt images whose containers haven't restarted yet (`restart needed`).
-- Caches SBOMs by image ID or registry digest so daily rescans against an updated vulnerability DB finish in seconds with minimal disk I/O.
-- Serves a fast, zero-dependency, read-only HTML report (`vulnscan serve`) with day-over-day deltas, CISA KEV flags, EPSS scores, and an optional **Nightly maintenance** card when paired with [automaint](https://github.com/morellonet/automaint).
-- Optionally sends HTML + plain-text email summaries via SMTP.
+`vulnscan` gives small and medium-sized organizations clear, daily visibility into vulnerabilities across every running container and locally built line-of-business (LOB) application on a Docker host—deployed in one command and served via a hardened, read-only web UI and optional email digest.
+
+---
+
+## Design Philosophy & Scope Boundaries
+
+Modern engineering teams increasingly build and deploy internal LOB apps using agentic coding workflows. Keeping those services secure over time shouldn't require a Kubernetes cluster, a heavy enterprise security platform, or a dedicated SRE team.
+
+`vulnscan` is intentionally optimized for **operational simplicity on a single node**:
+
+- **What it does:** Continuously catalogs running container images and local builds on a host, checks registries for available upstream updates, surfaces actionable fixes ranked by severity/KEV/EPSS, and tracks day-over-day remediation progress.
+- **Explicit non-goals (current scope):** `vulnscan` does **not** currently aggregate results across multiple nodes, manage multi-host fleets, or provide a centralized control plane. Each Docker host runs its own self-contained Compose stack.
+- **Zero-trust-footprint scanning:** Never mounts `/var/run/docker.sock` directly into the scanner, never evaluates other stacks' `.env` secrets, and runs unprivileged with read-only root filesystems.
+
+---
+
+## Complementary Ecosystem (Independent by Design)
+
+`vulnscan` is completely standalone—and pairs cleanly with two complementary open-source projects when you want full lifecycle automation for agent-built LOB apps:
+
+| Project | Role | Relationship |
+|---|---|---|
+| **[vulnscan](https://github.com/morellonet/vulnscan)** | Daily Syft/Grype CVE scanning, registry update detection, HTML report & email digest | Works standalone; optionally ingests `automaint` status over stdin to display CVEs resolved per build/update |
+| **[automaint](https://github.com/morellonet/automaint)** | Nightly stack backups, restore tests, local image rebuilds, upstream updates, and healthcheck rollback | Works standalone; auto-detects a running `vulnscan` container to lock pre-update baselines and trigger post-update scans |
+| **[containerize-skill](https://github.com/morellonet/containerize-skill)** | Agent skill for packaging existing LOB repos onto minimal bases with `image-builder` and hardened Compose | Produces stacks with `scan-coverage` ELF attribution so `vulnscan` sees 100% of binaries and packages |
+
+---
+
+## Single-Node Architecture
+
+```mermaid
+flowchart LR
+  Host["Docker Host (Single Node)"]
+  Sock["/var/run/docker.sock (ro)"]
+  Stacks["Compose Stacks (/stacks ro)"]
+
+  subgraph VS["vulnscan Compose Stack"]
+    Proxy["vulnscan-socket-proxy (65534:65534, read-only GET API)"]
+    Scanner["vulnscan (65532:1000, Syft + Grype, low CPU/IO)"]
+    Web["vulnscan-web (vulnscan serve, 65532:65532, :8080)"]
+    Cache["Volumes: grype-db, grype-work, sbom-cache"]
+    Data["./data (nodes, snapshots, site, logs)"]
+  end
+
+  Reg["Container Registries (HEAD digest checks)"]
+  Auto["Optional: automaint (baseline + daily --maintenance -)"]
+  User["Operator / Architect Browser & SMTP Email"]
+
+  Sock --> Proxy
+  Proxy <-->|"internal network: socket"| Scanner
+  Stacks --> Scanner
+  Scanner <--> Cache
+  Scanner --> Data
+  Scanner -->|"network: egress"| Reg
+  Auto -.->|"optional docker exec"| Scanner
+  Data -->|"./data/site (ro)"| Web
+  Web -->|"network: web"| User
+  Scanner -.->|"optional SMTP"| User
+```
+
+For full architectural details, trust boundaries, and sequence diagrams, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For day-to-day operations and troubleshooting, see [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ---
 
@@ -16,9 +72,9 @@ Daily container vulnerability scanner and HTML report generator powered by [Syft
 curl -fsSL https://raw.githubusercontent.com/morellonet/vulnscan/main/install.sh | bash
 ```
 
-This detects your `PUID`, `PGID`, Docker socket GID, timezone, and stacks directory, creates `config/vulnscan.ini` and `.env`, pulls `morello/vulnscan:latest` and `wollomatic/socket-proxy:1`, validates configuration, and starts the stack.
+The installer auto-detects host IDs (`PUID`, `PGID`, `DOCKER_GID`, `TZ`, `STACKS_DIR`), generates `config/vulnscan.ini` and a `600` `.env`, pulls `morello/vulnscan:latest` and `wollomatic/socket-proxy:1`, validates configuration, and starts the stack.
 
-Open the report at `http://<your-host>:8080/` (override with `--port 86` or `VULNSCAN_PORT` in `.env`).
+Open the report at `http://<your-host>:8080/` (override port with `--port 86` or `VULNSCAN_PORT` in `.env`).
 
 ### Manual Docker Compose Setup
 
@@ -68,40 +124,6 @@ Settings live in `config/vulnscan.ini` (see [`config/vulnscan.ini.example`](conf
 - **`[email]`** (disabled by default; secrets live separately in `config/smtp.ini` with `chmod 600`)
   - `enabled`: `yes` or `no`.
   - `to`, `from`, `smtp_host`, `smtp_port`, `credentials_file`.
-
-Validate changes anytime with:
-
-```bash
-docker exec vulnscan python3 /app/vulnscan.py check-config
-```
-
-### Optional Disk I/O Throttling
-
-For hosts sharing slow VM storage, enable the optional blkio overlay in `.env`:
-
-```bash
-COMPOSE_FILE=docker-compose.yml:docker-compose.blkio.yml
-VULNSCAN_DISK=/dev/sda   # whole disk holding /var/lib/docker, not a partition
-```
-
----
-
-## Working with automaint
-
-`vulnscan` and `automaint` are completely independent, and work together automatically when running on the same host:
-
-1. Before updates, `automaint` calls `vulnscan.py baseline` to snapshot pre-update CVE counts.
-2. After backups, builds, and container updates, `automaint` pipes its JSON summary into `vulnscan.py daily --maintenance -`.
-3. `vulnscan` records CVEs resolved per built/pulled image and renders the **Nightly maintenance** card in both the HTML report and email.
-4. `vulnscan`'s `mode = auto` scheduler sees the fresh report and skips redundant fallback scans.
-
----
-
-## Security Architecture
-
-- **Read-only Docker socket proxy:** `vulnscan` never mounts `/var/run/docker.sock`. All Docker queries go through `wollomatic/socket-proxy` on an internal-only Docker network allowing read-only `GET` endpoints only.
-- **Unprivileged, read-only containers:** `vulnscan` (`65532:1000`) and `vulnscan-web` (`65532:65532`) run with `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, and strict CPU/memory/PID caps.
-- **Zero secret leakage when parsing stacks:** Compose files are parsed with `docker compose --env-file /dev/null config --no-interpolate` so other stacks' `.env` secrets are never evaluated.
 
 ---
 
