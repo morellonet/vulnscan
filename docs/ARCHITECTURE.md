@@ -107,7 +107,7 @@ sequenceDiagram
 
 ### 4.4 Scanner Attribution (`scan-coverage`)
 - `vulnscan` ships `scan-coverage`, which inspects an image's Syft SBOM against its exported filesystem to ensure **0 unattributed ELF executables/libraries** and properly versioned Go main modules.
-- When paired with `containerize-skill`, agent-built LOB apps merge Alpine `apk` metadata into `/lib/apk/db/installed` or compile static Go binaries so `vulnscan` achieves complete package visibility.
+- When paired with the [containerize](https://github.com/morellonet/skills/tree/main/skills/containerize) skill, agent-built LOB apps merge Alpine `apk` metadata into `/lib/apk/db/installed` or compile static Go binaries so `vulnscan` achieves complete package visibility.
 
 ---
 

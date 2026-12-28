@@ -26,7 +26,7 @@ Modern engineering teams increasingly build and deploy internal LOB apps using a
 |---|---|---|
 | **[vulnscan](https://github.com/morellonet/vulnscan)** | Daily Syft/Grype CVE scanning, registry update detection, HTML report & email digest | Works standalone; optionally ingests `automaint` status over stdin to display CVEs resolved per build/update |
 | **[automaint](https://github.com/morellonet/automaint)** | Nightly stack backups, restore tests, local image rebuilds, upstream updates, and healthcheck rollback | Works standalone; auto-detects a running `vulnscan` container to lock pre-update baselines and trigger post-update scans |
-| **[containerize-skill](https://github.com/morellonet/containerize-skill)** | Agent skill for packaging existing LOB repos onto minimal bases with `image-builder` and hardened Compose | Produces stacks with `scan-coverage` ELF attribution so `vulnscan` sees 100% of binaries and packages |
+| **[containerize](https://github.com/morellonet/skills/tree/main/skills/containerize)** | Agent skill for packaging existing LOB repos onto minimal bases with `image-builder` and hardened Compose | Produces stacks with `scan-coverage` ELF attribution so `vulnscan` sees 100% of binaries and packages |
 
 ---
 
